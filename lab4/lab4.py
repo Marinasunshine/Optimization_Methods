@@ -1,5 +1,6 @@
 import math
 import time
+import tracemalloc
 from itertools import product
 import numpy as np
 
@@ -103,21 +104,25 @@ def solve_stage3_batch(s_mat, cash_arr):
         return res
 
 
-def solve_stage3_single(s, cash):
+def solve_stage3_single(s, cash, return_all=False):
     acts, nc = get_actions(s, cash)
     if len(acts) == 0:
-        return -np.inf, None
+        return (-np.inf, None, []) if return_all else (-np.inf, None)
     r_avg = np.sum([sc['p'] * np.array(sc['r']) for sc in market[3]], axis=0)
     ns = s + acts * packs
     vals = np.sum(ns * r_avg, axis=1) + nc
-    best_i = int(np.argmax(vals))
-    return float(vals[best_i]), tuple(int(x) for x in acts[best_i])
+    best_val = float(np.max(vals))
+    opt_idx = np.where(np.abs(vals - best_val) < 1e-9)[0]
+    opt_list = [tuple(int(x) for x in acts[idx]) for idx in opt_idx]
+    if return_all:
+        return best_val, opt_list[0], opt_list
+    return best_val, opt_list[0]
 
 
-def solve_stage2(s, cash):
+def solve_stage2(s, cash, return_all=False):
     acts, nc = get_actions(s, cash)
     if len(acts) == 0:
-        return -np.inf, None
+        return (-np.inf, None, []) if return_all else (-np.inf, None)
 
     ns = s + acts * packs
     exp_v = np.zeros(len(acts))
@@ -126,14 +131,17 @@ def solve_stage2(s, cash):
         next_s = ns * np.array(sc['r'])
         exp_v += sc['p'] * solve_stage3_batch(next_s, nc)
 
-    best_i = int(np.argmax(exp_v))
-    return float(exp_v[best_i]), tuple(int(x) for x in acts[best_i])
+    best_val = float(np.max(exp_v))
+    opt_idx = np.where(np.abs(exp_v - best_val) < 1e-9)[0]
+    opt_list = [tuple(int(x) for x in acts[idx]) for idx in opt_idx]
+    if return_all:
+        return best_val, opt_list[0], opt_list
+    return best_val, opt_list[0]
 
 
-def solve_stage1(s, cash):
+def solve_stage1(s, cash, return_all=False):
     acts, nc = get_actions(s, cash)
-    best_val = -np.inf
-    best_u = None
+    vals = []
 
     for i in range(len(acts)):
         u = acts[i]
@@ -145,11 +153,18 @@ def solve_stage1(s, cash):
             next_s = s_post * np.array(sc['r'])
             v2, _ = solve_stage2(next_s, c_post)
             exp_v += sc['p'] * v2
+        vals.append(exp_v)
 
-        if exp_v > best_val:
-            best_val = exp_v
-            best_u = tuple(int(x) for x in u)
+    vals_arr = np.array(vals)
+    best_val = float(np.max(vals_arr))
+    opt_idx = np.where(np.abs(vals_arr - best_val) < 1e-9)[0]
+    opt_list = [tuple(int(x) for x in acts[idx]) for idx in opt_idx]
+    best_u = opt_list[0]
 
+    if return_all:
+        other_vals = vals_arr[np.abs(vals_arr - best_val) >= 1e-9]
+        second_val = float(np.max(other_vals)) if len(other_vals) > 0 else -np.inf
+        return best_val, best_u, opt_list, second_val
     return best_val, best_u
 
 
@@ -307,12 +322,16 @@ def run_extra_tests():
 if __name__ == '__main__':
     validate_market(market)
 
+    tracemalloc.start()
     t0 = time.perf_counter()
-    v1_opt, u1_opt = solve_stage1(start_s, start_cash)
+    v1_opt, u1_opt, u1_all, v1_second = solve_stage1(start_s, start_cash, return_all=True)
     elapsed = time.perf_counter() - t0
+    _, peak_mem = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
 
     print(f"Время расчета: {elapsed:.3f} сек")
-    print(f"Оптимальный план на 1 этапе: {u1_opt}")
+    print(f"Пиковая память: {peak_mem / 1024:.2f} КБ")
+    print(f"Оптимальный план на 1 этапе: {u1_opt} (число оптимумов: {len(u1_all)}, следующий лучший: {v1_second:.2f} д.е.)")
     print(f"Ожидаемый конечный капитал: {v1_opt:.2f} д.е.\n")
 
     tree, nodes = build_tree(start_s, start_cash, u1_opt)
